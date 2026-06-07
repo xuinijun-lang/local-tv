@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible problem without sharing private media details.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Please do not include private media titles, local file paths, mounted drive names, screenshots showing personal files, keystores, passwords, or logs containing secrets.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use anonymized folder and file names, for example `Show A/S01E01.mp4`.
+      placeholder: |
+        1. Put anonymized sample files on USB storage
+        2. Open Local TV
+        3. Press ...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Android TV model or emulator profile.
+  - type: input
+    id: android-version
+    attributes:
+      label: Android version
+      placeholder: "Android 12"
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: Remove private paths, media names, and secrets before pasting logs.
+      render: text

@@ -1,0 +1,28 @@
+Local TV
+========
+
+Local TV is derived from mytv-android:
+
+  https://github.com/yaoxieyoulei/mytv-android
+
+The original project and Local TV modifications are distributed under the MIT License. See LICENSE for the full license text.
+
+Bundled FFmpeg decoder
+----------------------
+
+This repository includes a prebuilt Media3 FFmpeg decoder AAR at:
+
+  app/libs/lib-decoder-ffmpeg-release.aar
+
+The archive contains `androidx.media3.decoder.ffmpeg` classes and native `libffmpegJNI.so` libraries for Android ABIs. FFmpeg licensing depends on the exact build configuration used to produce the binary. Before distributing release builds, keep the binary's provenance, FFmpeg source/build configuration, and any required LGPL/GPL notices available with the release artifacts.
+
+Current verification status:
+
+  - The AAR contains `classes.jar` plus `libffmpegJNI.so` for arm64-v8a, armeabi-v7a, x86, and x86_64.
+  - No source bundle, build script, FFmpeg configure flags, or license file is embedded in the AAR.
+  - Treat binary release redistribution as blocked until the binary provenance and FFmpeg license obligations are documented, or replace the AAR with a reproducible build whose license terms are known.
+
+Android and Jetpack dependencies
+--------------------------------
+
+The app depends on Android Gradle Plugin, Kotlin, AndroidX, Jetpack Compose, Media3, and related test libraries resolved from Google Maven and Maven Central. Their licenses are provided by their respective upstream projects.

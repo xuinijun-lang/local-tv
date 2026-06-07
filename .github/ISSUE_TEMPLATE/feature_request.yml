@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest an improvement that fits the offline TV-first scope.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Local TV is offline-first and TV-first. Please avoid sharing private media names, local paths, screenshots of personal files, or secrets.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What behavior do you want?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - Offline local playback
+        - TV remote control UX
+        - USB/storage scanning
+        - Settings or documentation
+        - Other
+    validations:
+      required: true
