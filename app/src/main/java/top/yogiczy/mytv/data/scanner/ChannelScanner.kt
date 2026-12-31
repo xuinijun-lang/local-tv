@@ -34,8 +34,11 @@ class ChannelScanner(
 
     fun scanFirstChannelSync(rootPaths: List<String> = emptyList()): ScanResult {
         val startedAt = System.currentTimeMillis()
-        val detectedRoots = detectUsbPaths()
-        val roots = resolveScanRoots(rootPaths)
+        val usbRoots = detectUsbPaths()
+        val localRoots = detectLocalStoragePaths()
+        val detectedRoots = (usbRoots + localRoots).distinct()
+        val roots = (resolveScanRoots(rootPaths) + localRoots.map { File(it) })
+            .distinctBy { it.absolutePath }
         val finishedAtIfNoRoots = System.currentTimeMillis()
         if (roots.isEmpty()) {
             return ScanResult(
@@ -67,8 +70,11 @@ class ChannelScanner(
 
     fun scanSync(rootPaths: List<String> = emptyList()): ScanResult {
         val startedAt = System.currentTimeMillis()
-        val detectedRoots = detectUsbPaths()
-        val roots = resolveScanRoots(rootPaths)
+       val usbRoots = detectUsbPaths()
+        val localRoots = detectLocalStoragePaths()
+        val detectedRoots = (usbRoots + localRoots).distinct()
+        val roots = (resolveScanRoots(rootPaths) + localRoots.map { File(it) })
+            .distinctBy { it.absolutePath }
         val finishedAtIfNoRoots = System.currentTimeMillis()
         if (roots.isEmpty()) {
             return ScanResult(
@@ -114,7 +120,33 @@ class ChannelScanner(
             .map { it.absolutePath }
             .distinct()
     }
+fun detectLocalStoragePaths(): List<String> {
+        val bases = buildList {
+            add(File("/storage/emulated/0"))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                sm?.storageVolumes
+                    ?.filter { it.isPrimary }
+                    ?.mapNotNull { it.pathOrNull() }
+                    ?.map { File(it) }
+                    ?.let(::addAll)
+            }
+            runCatching {
+                @Suppress("DEPRECATION")
+                add(android.os.Environment.getExternalStorageDirectory())
+            }
+        }
 
+        return bases
+            .distinctBy { it.absolutePath }
+            .filter { it.exists() && it.isDirectory && it.canRead() }
+            .flatMap { base ->
+                localVideoFolderNames.map { File(base, it) }
+            }
+            .filter { it.exists() && it.isDirectory && it.canRead() && !isHiddenDir(it) }
+            .map { it.absolutePath }
+            .distinct()
+    }
     private fun resolveScanRoots(rootPaths: List<String>): List<File> {
         val configuredPaths = rootPaths
             .map { File(it) }
@@ -534,6 +566,13 @@ class ChannelScanner(
             "/storage/usbhost",
             "/storage/external_storage",
             "/mnt/sda",
+        )
+        private val localVideoFolderNames = listOf(
+            "Movies",
+            "LocalTV",
+            "TV",
+            "Download",
+            "DCIM",
         )
         private val defaultMountParentPaths = listOf(
             "/mnt/media_rw/",
