@@ -102,21 +102,26 @@ class LeanbackMainContentState(
 
     fun changeCurrentChannel(
         channel: Channel,
-        episodeIdx: Int = 0,
+        episodeIdx: Int? = null,
         restorePosition: Boolean = true,
     ) {
         if (channel.episodes.isEmpty()) return
 
-        saveCurrentPosition()
+        saveCurrentPosition(force = true)
         failedEpisodePaths.clear()
+
+        val key = channelKey(channel)
+        val resolvedIdx = episodeIdx
+            ?.let { ((it % channel.episodes.size) + channel.episodes.size) % channel.episodes.size }
+            ?: playStateManager.loadChannelEpisodeIndex(key, channel.episodes.size)
 
         _isPanelVisible = false
         _isTempPanelVisible = true
         _currentChannel = channel
-        _currentEpisodeIdx = (episodeIdx + channel.episodes.size) % channel.episodes.size
+        _currentEpisodeIdx = resolvedIdx
 
         playStateManager.saveLastChannelIndex(channelList.channelIdx(channel).coerceAtLeast(0))
-        playStateManager.saveLastEpisodeIndex(_currentEpisodeIdx)
+        playStateManager.saveChannelEpisodeIndex(key, _currentEpisodeIdx)
 
         val episode = channel.episodes[_currentEpisodeIdx]
         playEpisode(episode, restorePosition)
@@ -129,9 +134,16 @@ class LeanbackMainContentState(
         if (!hasInitializedPlayback || _currentChannel.episodes.isEmpty()) {
             hasInitializedPlayback = true
             val lastChannelIdx = playStateManager.loadLastChannelIndex()
-            val lastEpisodeIdx = playStateManager.loadLastEpisodeIndex()
             val initialChannel = channelList.getOrElse(lastChannelIdx) { channelList.first() }
-            changeCurrentChannel(initialChannel, lastEpisodeIdx)
+            val savedEpisodeIdx = playStateManager.loadChannelEpisodeIndex(
+                channelKey = channelKey(initialChannel),
+                episodeCount = initialChannel.episodes.size,
+            )
+            changeCurrentChannel(
+                channel = initialChannel,
+                episodeIdx = savedEpisodeIdx,
+                restorePosition = true,
+            )
             return
         }
 
@@ -143,11 +155,14 @@ class LeanbackMainContentState(
         _currentEpisodeIdx = currentEpisodeKey
             ?.let { key -> updatedChannel.episodes.indexOfFirst { it.playbackKey == key } }
             ?.takeIf { it >= 0 }
-            ?: _currentEpisodeIdx.coerceIn(0, updatedChannel.episodes.lastIndex)
+            ?: playStateManager.loadChannelEpisodeIndex(
+                channelKey = channelKey(updatedChannel),
+                episodeCount = updatedChannel.episodes.size,
+            )
     }
 
     fun nextChannel(
-        episodeIdx: Int = 0,
+        episodeIdx: Int? = null,
         restorePosition: Boolean = true,
     ) {
         if (channelList.isEmpty()) return
@@ -157,7 +172,7 @@ class LeanbackMainContentState(
     }
 
     fun prevChannel(
-        episodeIdx: Int = 0,
+        episodeIdx: Int? = null,
         restorePosition: Boolean = true,
     ) {
         if (channelList.isEmpty()) return
@@ -227,8 +242,10 @@ class LeanbackMainContentState(
         episode: Episode,
         restorePosition: Boolean,
     ) {
-        videoPlayerState.prepare(Uri.parse(episode.filePath).takeIf { it.scheme != null }?.toString()
-            ?: Uri.fromFile(java.io.File(episode.filePath)).toString())
+        videoPlayerState.prepare(
+            Uri.parse(episode.filePath).takeIf { it.scheme != null }?.toString()
+                ?: Uri.fromFile(java.io.File(episode.filePath)).toString(),
+        )
         isPlaying = true
 
         if (restorePosition) {
@@ -284,7 +301,7 @@ class LeanbackMainContentState(
         _currentEpisodeIdx = (episodeIdx + _currentChannel.episodes.size) % _currentChannel.episodes.size
 
         playStateManager.saveLastChannelIndex(channelList.channelIdx(_currentChannel).coerceAtLeast(0))
-        playStateManager.saveLastEpisodeIndex(_currentEpisodeIdx)
+        playStateManager.saveChannelEpisodeIndex(channelKey(_currentChannel), _currentEpisodeIdx)
 
         val episode = _currentChannel.episodes[_currentEpisodeIdx]
         playEpisode(episode, restorePosition = true)
@@ -307,6 +324,9 @@ class LeanbackMainContentState(
         lastPersistedPositionMs = position
     }
 
+    private fun channelKey(channel: Channel): String =
+        channel.folderPath.ifBlank { channel.name }
+
     private fun currentEpisodeOrNull(): Episode? =
         _currentChannel.episodes.getOrNull(_currentEpisodeIdx)
 
@@ -320,7 +340,7 @@ fun rememberLeanbackMainContentState(
     coroutineScope: CoroutineScope = rememberCoroutineScope(),
     videoPlayerState: LeanbackVideoPlayerState = rememberLeanbackVideoPlayerState(),
     channelList: List<Channel> = emptyList(),
-) : LeanbackMainContentState {
+): LeanbackMainContentState {
     val state = remember(coroutineScope, videoPlayerState) {
         LeanbackMainContentState(
             coroutineScope = coroutineScope,
