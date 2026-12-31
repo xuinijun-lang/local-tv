@@ -1,5 +1,6 @@
 package io.github.localtv.data.store
 
+import android.util.Log
 import java.security.MessageDigest
 import io.github.localtv.data.entities.Episode
 import io.github.localtv.ui.utils.SP
@@ -20,7 +21,9 @@ class PlayStateManager {
     /** 按频道（建议传 channel.folderPath，为空时退回 channel.name）读取上次观看的集数下标 */
     fun loadChannelEpisodeIndex(channelKey: String, episodeCount: Int = Int.MAX_VALUE): Int {
         if (channelKey.isBlank() || episodeCount <= 0) return 0
-        val saved = SP.getInt(channelEpisodeKey(channelKey), -1)
+        val key = channelEpisodeKey(channelKey)
+        val saved = SP.getInt(key, -1)
+        Log.d(TAG, "LOAD chKey=$channelKey spKey=$key count=$episodeCount saved=$saved")
         if (saved < 0) return 0
         return saved.coerceIn(0, episodeCount - 1)
     }
@@ -30,7 +33,9 @@ class PlayStateManager {
         val safeIndex = index.coerceAtLeast(0)
         saveLastEpisodeIndex(safeIndex)
         if (channelKey.isNotBlank()) {
-            SP.putInt(channelEpisodeKey(channelKey), safeIndex)
+            val key = channelEpisodeKey(channelKey)
+            Log.d(TAG, "SAVE chKey=$channelKey spKey=$key idx=$safeIndex")
+            SP.putInt(key, safeIndex)
         }
     }
 
@@ -60,6 +65,7 @@ class PlayStateManager {
     }
 
     companion object {
+        private const val TAG = "PlayStateManager"
         private const val KEY_LAST_CHANNEL_IDX = "last_channel_idx"
         private const val KEY_LAST_EPISODE_IDX = "last_episode_idx"
         private const val CHANNEL_EP_KEY_PREFIX = "ch_ep_"
