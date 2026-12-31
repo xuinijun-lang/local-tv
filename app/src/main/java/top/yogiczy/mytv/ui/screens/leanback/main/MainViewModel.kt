@@ -1,320 +1,357 @@
-package io.github.localtv.ui.screens.leanback.main
+package io.github.localtv.ui.screens.leanback.main.components
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import io.github.localtv.data.scanner.ChannelScanner
-import io.github.localtv.data.scanner.USBScanEvent
-import io.github.localtv.data.scanner.USBScanEvents
-import io.github.localtv.data.store.DebugMainUiState
 import io.github.localtv.data.entities.Channel
-import io.github.localtv.data.store.SettingsManager
+import io.github.localtv.data.entities.Episode
+import io.github.localtv.data.entities.channelIdx
+import io.github.localtv.data.store.PlayStateManager
 import io.github.localtv.data.utils.Constants
-import io.github.localtv.utils.Logger
+import io.github.localtv.ui.screens.leanback.video.LeanbackVideoPlayerState
+import io.github.localtv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
+import io.github.localtv.utils.Loggable
 
-class LeanbackMainViewModel(
-    application: Application,
-) : AndroidViewModel(application) {
-    private val scanner = ChannelScanner(application)
-    private var refreshSequence = 0L
+@Stable
+class LeanbackMainContentState(
+    private val coroutineScope: CoroutineScope,
+    private val videoPlayerState: LeanbackVideoPlayerState,
+    initialChannelList: List<Channel>,
+) : Loggable() {
+    private var _currentChannel by mutableStateOf(Channel.EMPTY)
+    val currentChannel get() = _currentChannel
 
-    private val _uiState = MutableStateFlow<LeanbackMainUiState>(
-        LeanbackMainUiState.Loading("正在扫描本地视频...")
-    )
-    val uiState: StateFlow<LeanbackMainUiState> = _uiState.asStateFlow()
+    private var _currentEpisodeIdx by mutableIntStateOf(0)
+    val currentEpisodeIdx get() = _currentEpisodeIdx
 
-    private val log = Logger.create("LeanbackMainViewModel")
+    private var channelList: List<Channel> = emptyList()
+    var isPlaying by mutableStateOf(true)
+        private set
+    private var hasInitializedPlayback = false
+    private var lastPersistedEpisodeKey: String? = null
+    private var lastPersistedPositionMs = Long.MIN_VALUE
+
+    private val playStateManager = PlayStateManager()
+    private val failedEpisodePaths = mutableSetOf<String>()
+
+    private var _isPanelVisible by mutableStateOf(false)
+    var isPanelVisible
+        get() = _isPanelVisible
+        set(value) {
+            _isPanelVisible = value
+        }
+
+    private var _isSettingsVisible by mutableStateOf(false)
+    var isSettingsVisible
+        get() = _isSettingsVisible
+        set(value) {
+            _isSettingsVisible = value
+        }
+
+    private var _isTempPanelVisible by mutableStateOf(false)
+    var isTempPanelVisible
+        get() = _isTempPanelVisible
+        set(value) {
+            _isTempPanelVisible = value
+        }
 
     init {
-        refreshChannels()
-        observeUsbEvents()
+        videoPlayerState.onReady {
+            failedEpisodePaths.clear()
+            coroutineScope.launch {
+                val folderPath = _currentChannel.folderPath
+                val episodeIdx = _currentEpisodeIdx
+                delay(Constants.UI_TEMP_PANEL_SCREEN_SHOW_DURATION)
+                if (folderPath == _currentChannel.folderPath && episodeIdx == _currentEpisodeIdx) {
+                    _isTempPanelVisible = false
+                }
+            }
+        }
+
+        videoPlayerState.onError {
+            skipFailedEpisode()
+        }
+
+        videoPlayerState.onCutoff {
+            currentEpisodeOrNull()?.let { playEpisode(it, restorePosition = false) }
+        }
+
+        videoPlayerState.onEnded {
+            playNextAfterEpisodeEnded()
+        }
+
+        coroutineScope.launch {
+            while (true) {
+                delay(POSITION_AUTO_SAVE_INTERVAL_MS)
+                saveCurrentPosition()
+            }
+        }
+
+        updateChannelList(initialChannelList)
     }
 
-    fun refreshChannels(extraPath: String? = null) {
-        refreshSequence += 1
-        val sequence = refreshSequence
+    fun changeCurrentChannel(
+        channel: Channel,
+        episodeIdx: Int? = null,
+        restorePosition: Boolean = true,
+    ) {
+        if (channel.episodes.isEmpty()) return
 
-        viewModelScope.launch {
-            fun isStale() = sequence != refreshSequence
+        saveCurrentPosition(force = true)
+        failedEpisodePaths.clear()
 
-            val scanPaths = buildScanPaths(extraPath)
-            val debugUiState = SettingsManager.debugMainUiState
-            if (debugUiState == DebugMainUiState.LOADING) {
-                _uiState.value = LeanbackMainUiState.Loading(
-                    message = "调试模式：强制显示加载状态",
-                    scanPaths = scanPaths,
-                )
-                return@launch
-            }
+        val key = channelKey(channel)
+        val resolvedIdx = episodeIdx
+            ?.let { ((it % channel.episodes.size) + channel.episodes.size) % channel.episodes.size }
+            ?: playStateManager.loadChannelEpisodeIndex(key, channel.episodes.size)
 
-            val loadingState = LeanbackMainUiState.Loading(
-                message = "正在扫描本地视频...",
-                scanPaths = scanPaths,
+        _isPanelVisible = false
+        _isTempPanelVisible = true
+        _currentChannel = channel
+        _currentEpisodeIdx = resolvedIdx
+
+        playStateManager.saveLastChannelIndex(channelList.channelIdx(channel).coerceAtLeast(0))
+        playStateManager.saveChannelEpisodeIndex(key, _currentEpisodeIdx)
+
+        val episode = channel.episodes[_currentEpisodeIdx]
+        playEpisode(episode, restorePosition)
+    }
+
+    fun updateChannelList(newChannelList: List<Channel>) {
+        channelList = newChannelList
+        if (channelList.isEmpty()) return
+
+        if (!hasInitializedPlayback || _currentChannel.episodes.isEmpty()) {
+            hasInitializedPlayback = true
+            val lastChannelIdx = playStateManager.loadLastChannelIndex()
+            val initialChannel = channelList.getOrElse(lastChannelIdx) { channelList.first() }
+            val savedEpisodeIdx = playStateManager.loadChannelEpisodeIndex(
+                channelKey = channelKey(initialChannel),
+                episodeCount = initialChannel.episodes.size,
             )
-            _uiState.value = loadingState
-
-            var quickResult = io.github.localtv.data.scanner.ScanResult()
-            var emittedQuickReady = false
-
-            runCatching {
-                if (debugUiState == DebugMainUiState.NONE) {
-                    quickResult = scanner.scanFirstChannel(scanPaths)
-                    if (isStale()) return@launch
-
-                    when {
-                        !quickResult.isUsbDetected -> {
-                            _uiState.value = LeanbackMainUiState.NoUsb(scanPaths)
-                            startNoUsbRetry(scanPaths, sequence)
-                            return@launch
-                        }
-
-                        quickResult.channels.isNotEmpty() -> {
-                            rememberSuccessfulScanRoots(quickResult.scannedRoots)
-                            emittedQuickReady = true
-                            _uiState.value = LeanbackMainUiState.Ready(
-                                channels = quickResult.channels,
-                                scannedRoots = quickResult.scannedRoots,
-                                isScanning = true,
-                            )
-                        }
-
-                        quickResult.isEmpty -> {
-                            _uiState.value = LeanbackMainUiState.Loading(
-                                message = "正在等待 U 盘目录就绪...",
-                                scanPaths = scanPaths,
-                            )
-                            startNoUsbRetry(
-                                scanPaths = scanPaths,
-                                sequence = sequence,
-                                maxDuration = Constants.USB_SCAN_EMPTY_RETRY_MAX_DURATION,
-                                finishWithFullScan = true,
-                            )
-                            return@launch
-                        }
-                    }
-                }
-
-                scanner.scan(scanPaths)
-            }.onSuccess { result ->
-                if (isStale()) return@onSuccess
-
-                val actualState = when {
-                    !result.isUsbDetected -> LeanbackMainUiState.NoUsb(scanPaths)
-                    result.isEmpty -> LeanbackMainUiState.Empty(
-                        scannedRoots = result.scannedRoots,
-                        scanPaths = scanPaths,
-                    )
-                    else -> {
-                        rememberSuccessfulScanRoots(result.scannedRoots)
-                        LeanbackMainUiState.Ready(
-                            channels = result.channels,
-                            scannedRoots = result.scannedRoots,
-                            isScanning = false,
-                        )
-                    }
-                }
-                _uiState.value = applyDebugOverride(
-                    debugUiState = debugUiState,
-                    actualState = actualState,
-                    loadingState = loadingState,
-                    scanPaths = scanPaths,
-                    scannedRoots = result.scannedRoots,
-                )
-            }.onFailure {
-                if (isStale()) return@onFailure
-
-                log.e("扫描本地视频失败", it)
-
-                if (emittedQuickReady) {
-                    _uiState.value = LeanbackMainUiState.Ready(
-                        channels = quickResult.channels,
-                        scannedRoots = quickResult.scannedRoots,
-                        isScanning = false,
-                    )
-                    return@onFailure
-                }
-
-                val errorState = LeanbackMainUiState.Error(
-                    message = it.message ?: "扫描本地视频失败",
-                    scanPaths = scanPaths,
-                )
-                _uiState.value = applyDebugOverride(
-                    debugUiState = debugUiState,
-                    actualState = errorState,
-                    loadingState = loadingState,
-                    scanPaths = scanPaths,
-                    scannedRoots = emptyList(),
-                )
-            }
+            changeCurrentChannel(
+                channel = initialChannel,
+                episodeIdx = savedEpisodeIdx,
+                restorePosition = true,
+            )
+            return
         }
+
+        val currentEpisodeKey = currentEpisodeOrNull()?.playbackKey
+        val updatedChannel = channelList.firstOrNull { it.folderPath == _currentChannel.folderPath } ?: return
+        if (updatedChannel.episodes.isEmpty()) return
+
+        _currentChannel = updatedChannel
+        _currentEpisodeIdx = currentEpisodeKey
+            ?.let { key -> updatedChannel.episodes.indexOfFirst { it.playbackKey == key } }
+            ?.takeIf { it >= 0 }
+            ?: playStateManager.loadChannelEpisodeIndex(
+                channelKey = channelKey(updatedChannel),
+                episodeCount = updatedChannel.episodes.size,
+            )
     }
 
-    private fun startNoUsbRetry(
-        scanPaths: List<String>,
-        sequence: Long,
-        maxDuration: Long = Constants.USB_SCAN_RETRY_MAX_DURATION,
-        finishWithFullScan: Boolean = false,
+    fun nextChannel(
+        episodeIdx: Int? = null,
+        restorePosition: Boolean = true,
     ) {
-        viewModelScope.launch {
-            val deadline = System.currentTimeMillis() + maxDuration
-
-            while (System.currentTimeMillis() < deadline) {
-                delay(Constants.USB_SCAN_RETRY_INTERVAL)
-                if (sequence != refreshSequence) return@launch
-
-                runCatching {
-                    val result = scanner.scanFirstChannel(scanPaths)
-                    if (sequence != refreshSequence) return@launch
-
-                    if (result.isUsbDetected && result.channels.isNotEmpty()) {
-                        rememberSuccessfulScanRoots(result.scannedRoots)
-                        _uiState.value = LeanbackMainUiState.Ready(
-                            channels = result.channels,
-                            scannedRoots = result.scannedRoots,
-                            isScanning = true,
-                        )
-                        launchFullScan(scanPaths, result, sequence)
-                        return@launch
-                    }
-                }.onFailure {
-                    if (it is CancellationException) throw it
-                    if (sequence != refreshSequence) return@launch
-                    log.e("USB 扫描重试失败", it)
-                }
-            }
-
-            if (finishWithFullScan && sequence == refreshSequence) {
-                runCatching {
-                    scanner.scan(scanPaths)
-                }.onSuccess { result ->
-                    if (sequence != refreshSequence) return@onSuccess
-
-                    _uiState.value = when {
-                        !result.isUsbDetected -> LeanbackMainUiState.NoUsb(scanPaths)
-                        result.isEmpty -> LeanbackMainUiState.Empty(
-                            scannedRoots = result.scannedRoots,
-                            scanPaths = scanPaths,
-                        )
-                        else -> {
-                            rememberSuccessfulScanRoots(result.scannedRoots)
-                            LeanbackMainUiState.Ready(
-                                channels = result.channels,
-                                scannedRoots = result.scannedRoots,
-                                isScanning = false,
-                            )
-                        }
-                    }
-                }.onFailure {
-                    if (it is CancellationException) throw it
-                    if (sequence != refreshSequence) return@onFailure
-                    log.e("USB 重试结束后的完整扫描失败", it)
-                    _uiState.value = LeanbackMainUiState.Error(
-                        message = it.message ?: "扫描本地视频失败",
-                        scanPaths = scanPaths,
-                    )
-                }
-            }
-        }
+        if (channelList.isEmpty()) return
+        val currentIndex = channelList.channelIdx(_currentChannel).coerceAtLeast(0)
+        val nextIdx = (currentIndex + 1) % channelList.size
+        changeCurrentChannel(channelList[nextIdx], episodeIdx, restorePosition)
     }
 
-    private suspend fun launchFullScan(
-        scanPaths: List<String>,
-        quickResult: io.github.localtv.data.scanner.ScanResult,
-        sequence: Long,
+    fun prevChannel(
+        episodeIdx: Int? = null,
+        restorePosition: Boolean = true,
     ) {
-        val fullResult = scanner.scan(scanPaths)
-        if (sequence != refreshSequence) return
+        if (channelList.isEmpty()) return
+        val currentIndex = channelList.channelIdx(_currentChannel).coerceAtLeast(0)
+        val prevIdx = (currentIndex - 1 + channelList.size) % channelList.size
+        changeCurrentChannel(channelList[prevIdx], episodeIdx, restorePosition)
+    }
 
-        val channels = fullResult.channels.ifEmpty { quickResult.channels }
-        rememberSuccessfulScanRoots(fullResult.scannedRoots.ifEmpty { quickResult.scannedRoots })
-        _uiState.value = LeanbackMainUiState.Ready(
-            channels = channels,
-            scannedRoots = fullResult.scannedRoots.ifEmpty { quickResult.scannedRoots },
-            isScanning = false,
+    fun nextEpisode() {
+        val lastEpisodeIdx = _currentChannel.episodes.lastIndex
+        if (lastEpisodeIdx < 0) return
+
+        if (_currentEpisodeIdx >= lastEpisodeIdx) {
+            changeCurrentChannel(_currentChannel, episodeIdx = 0, restorePosition = false)
+        } else {
+            changeCurrentChannel(_currentChannel, episodeIdx = _currentEpisodeIdx + 1)
+        }
+    }
+
+    fun prevEpisode() {
+        if (_currentChannel.episodes.isEmpty()) return
+
+        if (_currentEpisodeIdx <= 0) {
+            changeCurrentChannel(_currentChannel, episodeIdx = 0, restorePosition = false)
+        } else {
+            changeCurrentChannel(_currentChannel, episodeIdx = _currentEpisodeIdx - 1)
+        }
+    }
+
+    fun changeEpisodeByIdx(episodeIdx: Int) {
+        if (_currentChannel.episodes.isEmpty()) return
+        changeCurrentChannel(_currentChannel, episodeIdx)
+    }
+
+    fun playChannelEpisode(
+        channelIndex: Int,
+        episodeIndex: Int,
+    ) {
+        val channel = channelList.getOrNull(channelIndex) ?: return
+        if (channel.episodes.isEmpty()) return
+        changeCurrentChannel(
+            channel = channel,
+            episodeIdx = episodeIndex.coerceIn(0, channel.episodes.lastIndex),
+            restorePosition = false,
         )
     }
 
-    private fun observeUsbEvents() {
-        viewModelScope.launch {
-            USBScanEvents.events.collect { event ->
-                when (event) {
-                    is USBScanEvent.Mounted -> refreshChannels(event.path)
-                    USBScanEvent.Removed -> {
-                        refreshSequence += 1
-                        _uiState.value = LeanbackMainUiState.NoUsb(buildScanPaths())
-                    }
-                }
+    fun seekTo(positionMs: Long) {
+        videoPlayerState.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    fun pause() {
+        videoPlayerState.pause()
+        isPlaying = false
+    }
+
+    fun play() {
+        videoPlayerState.play()
+        isPlaying = true
+    }
+
+    fun persistPlaybackState() {
+        saveCurrentPosition(force = true)
+    }
+
+    private fun playEpisode(
+        episode: Episode,
+        restorePosition: Boolean,
+    ) {
+        videoPlayerState.prepare(
+            Uri.parse(episode.filePath).takeIf { it.scheme != null }?.toString()
+                ?: Uri.fromFile(java.io.File(episode.filePath)).toString(),
+        )
+        isPlaying = true
+
+        if (restorePosition) {
+            val position = playStateManager.loadLastPosition(episode)
+            if (position > 5_000) {
+                log.d("恢复播放进度 ${position}ms: ${episode.playbackKey}")
+                videoPlayerState.seekTo(position)
             }
         }
+
+        log.d("播放 ${_currentChannel.name} - ${episode.displayName}: ${episode.filePath}")
     }
 
-    private fun rememberSuccessfulScanRoots(scannedRoots: List<String>) {
-        val normalizedRoots = scannedRoots
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (normalizedRoots.isNotEmpty()) {
-            SettingsManager.lastUsbScanPaths = normalizedRoots
+    private fun skipFailedEpisode() {
+        val failedEpisode = currentEpisodeOrNull() ?: return
+        failedEpisodePaths += failedEpisode.filePath
+
+        val episodes = _currentChannel.episodes
+        val nextEpisodeIdx = (1 until episodes.size)
+            .map { offset -> (_currentEpisodeIdx + offset) % episodes.size }
+            .firstOrNull { idx -> episodes[idx].filePath !in failedEpisodePaths }
+
+        if (nextEpisodeIdx == null) {
+            log.e("频道 ${_currentChannel.name} 的所有剧集播放失败，停止自动跳集")
+            return
+        }
+
+        changeEpisodeByIdxAfterError(nextEpisodeIdx)
+    }
+
+    private fun playNextAfterEpisodeEnded() {
+        val lastEpisodeIdx = _currentChannel.episodes.lastIndex
+        if (lastEpisodeIdx < 0) return
+
+        if (_currentEpisodeIdx < lastEpisodeIdx) {
+            changeCurrentChannel(
+                channel = _currentChannel,
+                episodeIdx = _currentEpisodeIdx + 1,
+                restorePosition = false,
+            )
+        } else {
+            nextChannel(restorePosition = true)
         }
     }
 
-    private fun buildScanPaths(extraPath: String? = null): List<String> =
-        buildList {
-            if (!extraPath.isNullOrBlank()) add(extraPath)
-            addAll(SettingsManager.lastUsbScanPaths)
-            addAll(SettingsManager.scanPaths)
-        }.distinct()
+    private fun changeEpisodeByIdxAfterError(episodeIdx: Int) {
+        if (_currentChannel.episodes.isEmpty()) return
 
-    private fun applyDebugOverride(
-        debugUiState: DebugMainUiState,
-        actualState: LeanbackMainUiState,
-        loadingState: LeanbackMainUiState.Loading,
-        scanPaths: List<String>,
-        scannedRoots: List<String>,
-    ): LeanbackMainUiState = when (debugUiState) {
-        DebugMainUiState.NONE -> actualState
-        DebugMainUiState.LOADING -> loadingState
-        DebugMainUiState.NO_USB -> LeanbackMainUiState.NoUsb(scanPaths)
-        DebugMainUiState.EMPTY -> LeanbackMainUiState.Empty(
-            scannedRoots = scannedRoots.ifEmpty { scanner.detectUsbPaths() },
-            scanPaths = scanPaths,
-        )
-        DebugMainUiState.ERROR -> LeanbackMainUiState.Error(
-            message = "调试模式：强制显示错误状态",
-            scanPaths = scanPaths,
-        )
+        saveCurrentPosition(force = true)
+
+        _isPanelVisible = false
+        _isTempPanelVisible = true
+        _currentEpisodeIdx = (episodeIdx + _currentChannel.episodes.size) % _currentChannel.episodes.size
+
+        playStateManager.saveLastChannelIndex(channelList.channelIdx(_currentChannel).coerceAtLeast(0))
+        playStateManager.saveChannelEpisodeIndex(channelKey(_currentChannel), _currentEpisodeIdx)
+
+        val episode = _currentChannel.episodes[_currentEpisodeIdx]
+        playEpisode(episode, restorePosition = true)
+    }
+
+    private fun saveCurrentPosition(force: Boolean = false) {
+        val episode = currentEpisodeOrNull() ?: return
+        val position = videoPlayerState.currentPosition
+        if (position <= 5_000) return
+
+        val episodeKey = episode.playbackKey
+        val shouldSkip =
+            !force &&
+                episodeKey == lastPersistedEpisodeKey &&
+                kotlin.math.abs(position - lastPersistedPositionMs) < POSITION_AUTO_SAVE_INTERVAL_MS
+        if (shouldSkip) return
+
+        playStateManager.saveLastPosition(episode, position)
+        lastPersistedEpisodeKey = episodeKey
+        lastPersistedPositionMs = position
+    }
+
+    private fun channelKey(channel: Channel): String =
+        channel.folderPath.ifBlank { channel.name }
+
+    private fun currentEpisodeOrNull(): Episode? =
+        _currentChannel.episodes.getOrNull(_currentEpisodeIdx)
+
+    companion object {
+        private const val POSITION_AUTO_SAVE_INTERVAL_MS = 10_000L
     }
 }
 
-sealed interface LeanbackMainUiState {
-    data class Loading(
-        val message: String? = null,
-        val scanPaths: List<String> = emptyList(),
-    ) : LeanbackMainUiState
+@Composable
+fun rememberLeanbackMainContentState(
+    coroutineScope: CoroutineScope = rememberCoroutineScope(),
+    videoPlayerState: LeanbackVideoPlayerState = rememberLeanbackVideoPlayerState(),
+    channelList: List<Channel> = emptyList(),
+): LeanbackMainContentState {
+    val state = remember(coroutineScope, videoPlayerState) {
+        LeanbackMainContentState(
+            coroutineScope = coroutineScope,
+            videoPlayerState = videoPlayerState,
+            initialChannelList = channelList,
+        )
+    }
 
-    data class NoUsb(
-        val scanPaths: List<String> = emptyList(),
-    ) : LeanbackMainUiState
+    LaunchedEffect(state, channelList) {
+        state.updateChannelList(channelList)
+    }
 
-    data class Empty(
-        val scannedRoots: List<String> = emptyList(),
-        val scanPaths: List<String> = emptyList(),
-    ) : LeanbackMainUiState
-
-    data class Error(
-        val message: String? = null,
-        val scanPaths: List<String> = emptyList(),
-    ) : LeanbackMainUiState
-
-    data class Ready(
-        val channels: List<Channel> = emptyList(),
-        val scannedRoots: List<String> = emptyList(),
-        val isScanning: Boolean = false,
-    ) : LeanbackMainUiState
+    return state
 }
