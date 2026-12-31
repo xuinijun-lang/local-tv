@@ -1,4 +1,4 @@
-package top.yogiczy.mytv.ui.screens.leanback.main
+package io.github.localtv.ui.screens.leanback.main
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -9,15 +9,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import top.yogiczy.mytv.data.entities.Channel
-import top.yogiczy.mytv.data.scanner.ChannelScanner
-import top.yogiczy.mytv.data.scanner.ScanResult
-import top.yogiczy.mytv.data.scanner.USBScanEvent
-import top.yogiczy.mytv.data.scanner.USBScanEvents
-import top.yogiczy.mytv.data.store.DebugMainUiState
-import top.yogiczy.mytv.data.store.SettingsManager
-import top.yogiczy.mytv.data.utils.Constants
-import top.yogiczy.mytv.utils.Logger
+import io.github.localtv.data.entities.Channel
+import io.github.localtv.data.scanner.ChannelScanner
+import io.github.localtv.data.scanner.ScanResult
+import io.github.localtv.data.scanner.USBScanEvent
+import io.github.localtv.data.scanner.USBScanEvents
+import io.github.localtv.data.store.DebugMainUiState
+import io.github.localtv.data.store.SettingsManager
+import io.github.localtv.data.utils.Constants
+import io.github.localtv.utils.Logger
 
 class LeanbackMainViewModel(
     application: Application,
